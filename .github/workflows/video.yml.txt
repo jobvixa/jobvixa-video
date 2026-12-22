@@ -1,0 +1,67 @@
+name: JobVixa video
+
+on:
+  repository_dispatch:
+    types: [make-video]
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Job ID to render (leave empty to render every waiting job)"
+        required: false
+        default: ""
+      diagnose:
+        description: "Only test the connection to the website (no video)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "*/15 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jobvixa-video
+  cancel-in-progress: false
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}
+      WORKER_KEY: ${{ secrets.WORKER_KEY }}
+      JOB_ID: ${{ github.event.client_payload.job_id || github.event.inputs.job_id }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check that the secrets exist (values are never printed)
+        run: |
+          if [ -z "$SITE_URL" ];   then echo "::error::GitHub secret SITE_URL is missing or empty";   exit 1; fi
+          if [ -z "$WORKER_KEY" ]; then echo "::error::GitHub secret WORKER_KEY is missing or empty"; exit 1; fi
+          echo "Secrets are present. Job id requested: '${JOB_ID:-none}'"
+
+      - name: Connection diagnostic
+        if: github.event.inputs.diagnose == 'true'
+        run: python render_video.py --diagnose
+
+      - name: Look for waiting videos
+        id: check
+        if: github.event.inputs.diagnose != 'true'
+        run: python render_video.py --check
+
+      - name: Install FFmpeg and Chromium
+        if: steps.check.outputs.work == 'true'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Render and upload videos
+        if: steps.check.outputs.work == 'true'
+        run: python render_video.py
